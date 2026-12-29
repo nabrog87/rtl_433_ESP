@@ -1,4 +1,3 @@
-
 #include <WiFi.h>
 #include <PubSubClient.h>
 #include "secrets.h"
@@ -9,6 +8,8 @@
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
+#include <Adafruit_BMP280.h>
+#include <math.h>
 
 // ======================================================
 // RF CONFIGURATION
@@ -85,6 +86,41 @@ int previousMqttState = -1;
 
 bool otaStarted = false;
 bool otaInProgress = false;
+
+// ======================================================
+// BMP280 CONFIGURATION
+// ======================================================
+
+#define BAROMETER_ADDRESS 0x76
+#define BAROMETER_INTERVAL_MS 20000UL
+#define BAROMETER_TOPIC "rtl_433/vevor/barometer"
+#define BAROMETER_STATUS_TOPIC BAROMETER_TOPIC "/status"
+
+// Optional: define BAROMETER_ALTITUDE_M in platformio.ini
+// to additionally publish estimated sea-level pressure.
+Adafruit_BMP280 barometer(&Wire);
+bool barometerReady = false;
+
+bool initBarometer() {
+
+    barometerReady = barometer.begin(BAROMETER_ADDRESS);
+
+    if (!barometerReady) {
+        Serial.println("BMP280 initialization failed");
+        return false;
+    }
+
+    barometer.setSampling(
+        Adafruit_BMP280::MODE_NORMAL,
+        Adafruit_BMP280::SAMPLING_X2,
+        Adafruit_BMP280::SAMPLING_X16,
+        Adafruit_BMP280::FILTER_X4,
+        Adafruit_BMP280::STANDBY_MS_1000
+    );
+
+    Serial.println("BMP280 initialized");
+    return true;
+}
 
 // ======================================================
 // OLED INITIALIZATION
@@ -473,6 +509,9 @@ void setup() {
     // OLED
     initOLED();
 
+    // BMP280 shares the OLED I2C bus, initialized above.
+    initBarometer();
+
     // WiFi
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
@@ -587,6 +626,83 @@ unsigned long next = uptime() + 30;
 #endif
 
 // ======================================================
+// BMP280 MEASUREMENTS VIA MQTT
+// ======================================================
+
+void publishBarometer() {
+
+    static unsigned long lastBarometerCheck = 0;
+    const unsigned long now = millis();
+
+    if (otaInProgress || !mqttClient.connected()) {
+        return;
+    }
+
+    if (now - lastBarometerCheck < BAROMETER_INTERVAL_MS) {
+        return;
+    }
+
+    lastBarometerCheck = now;
+
+    // Retry initialization if the module was unavailable at startup
+    // or stopped responding during operation.
+    if (!barometerReady) {
+        if (!initBarometer()) {
+            mqttClient.publish(BAROMETER_STATUS_TOPIC, "offline", true);
+        }
+        // Allow the sensor to settle before the next measurement.
+        return;
+    }
+
+    Wire.beginTransmission(BAROMETER_ADDRESS);
+    if (Wire.endTransmission() != 0) {
+        barometerReady = false;
+        mqttClient.publish(BAROMETER_STATUS_TOPIC, "offline", true);
+        return;
+    }
+
+    const float temperature = barometer.readTemperature();
+    const float pressure = barometer.readPressure() / 100.0f;
+
+    // Reject invalid or out-of-range values instead of sending bad data.
+    if (!isfinite(temperature) || !isfinite(pressure) ||
+        temperature < -40.0f || temperature > 85.0f ||
+        pressure < 300.0f || pressure > 1100.0f) {
+
+        barometerReady = false;
+        mqttClient.publish(BAROMETER_STATUS_TOPIC, "offline", true);
+        return;
+    }
+
+    JsonDocument doc;
+    doc["model"] = "BMP280";
+    doc["pressure_hPa"] = roundf(pressure * 100.0f) / 100.0f;
+    doc["temperature_C"] = roundf(temperature * 100.0f) / 100.0f;
+
+#ifdef BAROMETER_ALTITUDE_M
+    // Standard-atmosphere estimate; altitude must be in metres ASL.
+    const float seaLevelPressure = barometer.seaLevelForAltitude(
+        (float)BAROMETER_ALTITUDE_M, pressure
+    );
+    if (isfinite(seaLevelPressure) && seaLevelPressure > 0) {
+        doc["pressure_sea_level_hPa"] =
+            roundf(seaLevelPressure * 100.0f) / 100.0f;
+    }
+#endif
+
+    char payload[256];
+    const size_t size = serializeJson(doc, payload, sizeof(payload));
+
+    if (size == 0 || size >= sizeof(payload)) {
+        return;
+    }
+
+    if (mqttClient.publish(BAROMETER_TOPIC, payload, true)) {
+        mqttClient.publish(BAROMETER_STATUS_TOPIC, "online", true);
+    }
+}
+
+// ======================================================
 // MAIN LOOP
 // ======================================================
 
@@ -617,6 +733,9 @@ void loop() {
         reconnectMQTT();
 
         mqttClient.loop();
+
+        // Barometric measurements (every 30 seconds)
+        publishBarometer();
 
         if (mqttPending && mqttClient.connected()) {
 

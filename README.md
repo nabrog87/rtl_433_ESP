@@ -1,6 +1,6 @@
 # VEVOR 7-in-1 Weather Station — ESP32, MQTT & Home Assistant
 
-[![rtl_433_ESP](https://img.shields.io/badge/rtl__433__ESP-v0.7.0-blue)](README_UPSTREAM.md)
+[![rtl_433_ESP](https://img.shields.io/badge/rtl__433__ESP-v0.8.1-blue)](README_UPSTREAM.md)
 
 This project is a fork of [NorthernMan54/rtl_433_ESP](https://github.com/NorthernMan54/rtl_433_ESP), with a dedicated receiver for the VEVOR 7-in-1 weather station and an integration with Home Assistant over MQTT. Many thanks to NorthernMan54 and the rtl_433 contributors.
 
@@ -16,7 +16,7 @@ This project is a fork of [NorthernMan54/rtl_433_ESP](https://github.com/Norther
 - OLED connection and MQTT transmission indicators.
 - Home Assistant sensors, outlier filtering, a packet freshness watchdog, restart handling and a dashboard with dynamic colors and 48-hour history.
 
-The upstream library is currently based on v0.7.0. See [the upstream documentation](README_UPSTREAM.md) for additional supported protocols and hardware.
+This fork is synchronized with rtl_433_ESP v0.8.1. See [the upstream documentation](README_UPSTREAM.md) for additional supported protocols and hardware.
 
 ## Hardware
 
@@ -144,6 +144,54 @@ The display updates when the status changes. If no compatible OLED is detected, 
 Use Home Assistant's MQTT listener or [MQTT Explorer](https://mqtt-explorer.com/) to inspect the decoded messages. Find the `model` and `id` of your station; the default Home Assistant configuration selects `Vevor-7in1` and uses an example station ID that you must replace.
 
 The updated decoder in rtl_433_ESP v0.7.0 changed wind-speed and gust conversion. Check any older calibration factors in Home Assistant before reusing them.
+
+## Optional BMP280 barometric sensor
+
+The VEVOR outdoor weather station does not transmit atmospheric pressure
+in its standard RF messages. An optional BMP280 sensor can be connected
+directly to the LilyGO receiver to provide local atmospheric pressure
+and enclosure temperature measurements.
+
+### Wiring
+
+The BMP280 shares the I2C bus with the integrated OLED display.
+
+| BMP280 | LilyGO LoRa32 |
+|---|---|
+| VCC | 3.3V |
+| GND | GND |
+| SDA | GPIO21 |
+| SCL | GPIO22 |
+| CSB | 3.3V |
+| SDO | GND (0x76) |
+
+### MQTT topics
+
+| Topic | Description |
+|---|---|
+| `rtl_433/vevor/barometer` | Barometric measurements |
+| `rtl_433/vevor/barometer/status` | Barometer availability |
+
+Example payload:
+
+```json
+{
+  "model": "BMP280",
+  "pressure_hPa": 1014.18,
+  "temperature_C": 25.04
+}
+```
+
+The pressure is measured at the receiver's actual elevation.
+Home Assistant can calculate sea-level pressure using the installation
+altitude.
+
+The BMP280 temperature represents the receiver's local enclosure
+temperature and should not replace the VEVOR outdoor temperature.
+
+The BMP280 uses a separate MQTT topic so barometric measurements
+can continue independently of RF weather station messages.
+
 
 ## Home Assistant integration
 
